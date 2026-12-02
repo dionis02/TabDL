@@ -13,6 +13,7 @@ import tabpackage.optim
 import torch
 from torch.nn import functional as F
 
+from bonus_embeddings import BONUS_EMBEDDINGS, compute_spline_knots
 from lib.data import build_data, load_info
 from lib.metrics import compute_metrics
 from tabpack import PiecewiseLinearEmbeddingsPack
@@ -40,8 +41,9 @@ def make_pack_configs(train_x, embedding_type, n_models, seed):
     embedding_classes = {
         "cosine": tabpackage.nn.CosineEmbeddingsPack,
         "ple": PiecewiseLinearEmbeddingsPack,
+        **BONUS_EMBEDDINGS,
     }
-    shared_embedding_config: dict[str, type | int] = {
+    shared_embedding_config: dict[str, type | int | torch.Tensor] = {
         "type": embedding_classes[embedding_type]
     }
     rng = random.Random(seed)
@@ -54,17 +56,21 @@ def make_pack_configs(train_x, embedding_type, n_models, seed):
         bin_rng = random.Random(seed + 1)
         counts = bin_rng.choices([8, 16, 32, 64, 128], k=n_models)
         shared_embedding_config["max_bins"] = max(counts)
+        bin_edges_by_count = {
+            count: [edge.cpu() for edge in compute_bin_edges(train_x, count)]
+            for count in sorted(set(counts))
+        }
+    elif embedding_type in BONUS_EMBEDDINGS:
+        shared_embedding_config["knots"] = compute_spline_knots(train_x)
 
     per_model_hyperparameters = []
     for i in range(n_models):
         embedding = {"d_embedding": rng.randint(8, 32)}
         init_scale = loguniform(0.01, 10.0)
-        if embedding_type == "cosine":
+        if embedding_type in ("cosine", "fourier-spline"):
             embedding["init_scale"] = init_scale
-        else:
-            embedding["bin_edges"] = [
-                e.cpu() for e in compute_bin_edges(train_x, counts[i])
-            ]
+        elif embedding_type == "ple":
+            embedding["bin_edges"] = bin_edges_by_count[counts[i]]
         per_model_hyperparameters.append(
             {
                 "model": {
@@ -203,7 +209,7 @@ def train(config):
         )
 
     val_metrics = score(tabpack.make_predictor(ensemble_names=["greedy"]), "val")
-    # Keep the feature transform, PLE edges and target scale in the same coordinates.
+    # Keep the feature transform, embedding knots and target scale fitted on train.
     # Only the selected models are fitted again, from scratch, using both splits.
     refit_data = {
         key: torch.cat([datasets["train"][key], datasets["val"][key]])

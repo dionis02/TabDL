@@ -1,12 +1,25 @@
 """PLE Embeddings and their TabPack integration."""
 
 import torch
-from tabpackage.nn import BufferPack, NumericalFeatureEmbeddingsPack, ParameterPack
+from tabpackage.nn import (
+    BufferPack,
+    NumericalFeatureEmbeddingsPack,
+    ParameterPack,
+    check_pack_idx,
+)
 
 
 def piecewise_linear_encoding(x, w, b, single_bin_mask):
     """[..., B, F] -> [..., B, F, T]. Keep extrapolating tails (both for a single bin)."""
-    raise NotImplementedError("TODO: piecewise_linear_encoding")
+    fractions = (x.unsqueeze(-1) * w.unsqueeze(-3)).add_(b.unsqueeze(-3))
+    if fractions.shape[-1] == 1:
+        return fractions
+
+    left = fractions[..., :1].clamp_max(1)
+    middle = fractions[..., 1:-1].clamp(0, 1)
+    last = fractions[..., -1:]
+    right = torch.where(single_bin_mask[..., None, :, None], last, last.clamp_min(0))
+    return torch.cat((left, middle, right), dim=-1)
 
 
 def encoding_coefficients(bin_edges, max_bins):
@@ -16,7 +29,19 @@ def encoding_coefficients(bin_edges, max_bins):
     single-bin mask of shape (n_features,). Store the last interval at -1.
     """
 
-    raise NotImplementedError("TODO: encoding_coefficients")
+    weights, biases, single_bins = [], [], []
+    for edges in bin_edges:
+        n_bins = len(edges) - 1
+        if not 1 <= n_bins <= max_bins:
+            raise ValueError("Expected between 1 and max_bins intervals per feature")
+        weight = 1.0 / edges.diff()
+        bias = -edges[:-1] * weight
+        padding = weight.new_zeros(max_bins - n_bins)
+        weights.append(torch.cat((weight[:-1], padding, weight[-1:])))
+        biases.append(torch.cat((bias[:-1], padding, bias[-1:])))
+        single_bins.append(n_bins == 1)
+    w, b = torch.stack(weights), torch.stack(biases)
+    return w, b, torch.tensor(single_bins, dtype=torch.bool, device=w.device)
 
 
 class PiecewiseLinearEmbeddingsPack(NumericalFeatureEmbeddingsPack):
@@ -44,12 +69,30 @@ class PiecewiseLinearEmbeddingsPack(NumericalFeatureEmbeddingsPack):
                 "Expected one positive embedding width per member within max_d_embedding"
             )
 
-        # For each model, compute coefficients from its list bin_edges
-        # Stack w, b and single_bin_mask in model order and register as BufferPack.
-        # Initialize linear_weight, linear_bias, encoding_weight (ParameterPack)
-        # and output_mask (BufferPack). Shapes and initialization: README, part 2.
+        if len(bin_edges) != pack_size or any(
+            len(member_edges) != n_features for member_edges in bin_edges
+        ):
+            raise ValueError("Expected bin edges for every feature and pack member")
+        coefficients = [
+            encoding_coefficients(member_edges, max_bins) for member_edges in bin_edges
+        ]
+        w, b, single_bin_mask = (
+            torch.stack(items) for items in zip(*coefficients, strict=True)
+        )
+        self.w = BufferPack(w)
+        self.b = BufferPack(b)
+        self.single_bin_mask = BufferPack(single_bin_mask)
 
-        raise NotImplementedError("TODO: initialize PiecewiseLinearEmbeddingsPack")
+        shape = (pack_size, n_features, max_d_embedding)
+        widths = torch.tensor(d_embedding, device=w.device)
+        bound = widths.to(w.dtype).rsqrt()[:, None, None]
+        self.linear_weight = ParameterPack(w.new_empty(shape).uniform_(-1, 1) * bound)
+        self.linear_bias = ParameterPack(w.new_empty(shape).uniform_(-1, 1) * bound)
+        self.encoding_weight = ParameterPack(
+            w.new_zeros(pack_size, n_features, max_bins, max_d_embedding)
+        )
+        channels = torch.arange(max_d_embedding, device=w.device)
+        self.output_mask = BufferPack(channels < widths[:, None])
 
     @property
     def pack_size(self):
@@ -60,5 +103,29 @@ class PiecewiseLinearEmbeddingsPack(NumericalFeatureEmbeddingsPack):
         return torch.Size(self.linear_bias.shape[1:])
 
     def forward(self, x, pack_idx=None):
-        # Add the raw-value embedding and the encoding correction, then mask output channels.
-        raise NotImplementedError("TODO: forward")
+        tensors = (
+            self.w,
+            self.b,
+            self.single_bin_mask,
+            self.linear_weight,
+            self.linear_bias,
+            self.encoding_weight,
+            self.output_mask,
+        )
+        if pack_idx is not None:
+            check_pack_idx(pack_idx, self.pack_size)
+            tensors = tuple(tensor[pack_idx] for tensor in tensors)
+        (
+            w,
+            b,
+            single_bin_mask,
+            linear_weight,
+            linear_bias,
+            encoding_weight,
+            output_mask,
+        ) = tensors
+
+        encoding = piecewise_linear_encoding(x, w, b, single_bin_mask)
+        correction = (encoding.transpose(1, 2) @ encoding_weight).transpose(1, 2)
+        linear = x.unsqueeze(-1) * linear_weight[:, None] + linear_bias[:, None]
+        return (linear + correction) * output_mask[:, None, None]
