@@ -1,4 +1,4 @@
-"""Run one homework experiment, or all six in order."""
+"""Run a single experiment, the required suite, or the bonus suite."""
 
 import os
 import subprocess
@@ -9,20 +9,39 @@ import torch
 
 import train_kumo
 import train_tabpack
+from bonus_embeddings import BONUS_EMBEDDINGS
 from lib import experiment
 
 DATASETS = {"california": "rmse", "otto": "cross-entropy"}
 MODELS = ("tabpack-cosine", "tabpack-ple", "kumo-medium")
+BONUS_MODELS = tuple(f"tabpack-{name}" for name in BONUS_EMBEDDINGS)
 
 
-def main(exp: Path | None = None, *, colab: bool = False, force: bool = False):
-    paths = [
-        Path("experiments") / dataset / model
-        for dataset in DATASETS
-        for model in MODELS
-    ]
+def main(
+    exp: Path | None = None,
+    *,
+    bonus: bool = False,
+    colab: bool = False,
+    force: bool = False,
+):
+    """Run the required suite by default. Give EXP or --bonus to select another run."""
+    if exp is not None and bonus:
+        raise ValueError("Give either an experiment path or --bonus")
+    models = BONUS_MODELS if bonus else MODELS
+    paths = (
+        [exp]
+        if exp is not None
+        else [Path("experiments") / ds / model for ds in DATASETS for model in models]
+    )
 
     if colab:
+        paths = [path.resolve().relative_to(Path.cwd()) for path in paths]
+        if any(
+            len(path.parts) != 3 or path.parts[0] != "experiments" for path in paths
+        ):
+            raise ValueError(
+                "--colab expects paths of the form experiments/DATASET/MODEL"
+            )
         pending = [path for path in paths if force or not experiment.is_completed(path)]
         if pending:
             session = os.environ.get("COLAB_SESSION", "tabular-hw")
@@ -33,6 +52,7 @@ def main(exp: Path | None = None, *, colab: bool = False, force: bool = False):
 
     for index, path in enumerate(paths, start=1):
         print(f"[{index}/{len(paths)}] {path}", flush=True)
+        metric = DATASETS[path.parent.name]
         config = experiment.load_config(path)
         if experiment.start(path, force=force):
             if path.name == "kumo-medium":
@@ -46,11 +66,12 @@ def main(exp: Path | None = None, *, colab: bool = False, force: bool = False):
                 if device.type == "cuda"
                 else str(device)
             )
+            if "seed" in config:
+                report["seed"] = config["seed"]
             experiment.finish(path, report)
         else:
             report = experiment.load_report(path)
 
-        metric = DATASETS[path.parent.name]
         val = report["metrics"]["val"][metric]
         test = report["metrics"]["test"][metric]
         print(

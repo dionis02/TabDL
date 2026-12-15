@@ -22,8 +22,10 @@ esac
 
 for exp do
     echo "Running $exp on $session"
-    colab ssh -- "cd '$job' && uv run --frozen python -u -m lib.run '$exp'"
+    quoted_exp=$(printf '%s' "$exp" | sed "s/'/'\\\\''/g")
+    colab ssh -- "cd '$job' && uv run --frozen python -u -m lib.run '$quoted_exp'"
     colab download "$job/$exp/report.json" "$work/report.json"
     mv "$work/report.json" "$exp/report.json"
+    rm -f "$exp/RUNNING"
     touch "$exp/DONE"
 done

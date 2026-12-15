@@ -1,0 +1,25 @@
+Tabular DL | experiment results
+Lower is better for RMSE and cross-entropy.
+
+california (rmse)
+model                     seed          val         test   time (s)  device
+tabpack-cosine               0     0.424036     0.410330      156.1  NVIDIA A100-SXM4-80GB
+tabpack-ple                  0     0.434167     0.426130       59.4  NVIDIA A100-SXM4-80GB
+kumo-medium                  0     0.387594     0.367777       21.6  NVIDIA A100-SXM4-80GB
+tabpack-adaptive-spline      0     0.457264     0.447440      188.6  NVIDIA A100-SXM4-80GB
+tabpack-fourier-spline       0     0.430366     0.420023      233.5  NVIDIA A100-SXM4-80GB
+tabpack-context-gated        0     0.456842     0.446481      138.8  NVIDIA A100-SXM4-80GB
+
+otto (cross-entropy)
+model                     seed          val         test   time (s)  device
+tabpack-cosine               0     0.456656     0.451673      114.4  NVIDIA A100-SXM4-80GB
+tabpack-ple                  0     0.447552     0.443594      199.0  NVIDIA A100-SXM4-80GB
+kumo-medium                  0     0.408543     0.398611      105.2  NVIDIA A100-SXM4-80GB
+tabpack-adaptive-spline      0     0.454537     0.451477      626.1  NVIDIA A100-SXM4-80GB
+tabpack-fourier-spline       0     0.451670     0.448374      484.8  NVIDIA A100-SXM4-80GB
+tabpack-context-gated        0     0.453870     0.449928      483.5  NVIDIA A100-SXM4-80GB
+
+Bonus, seed 0 | val difference from the best TabPack baseline
+tabpack-adaptive-spline: california: +0.0332277 | otto: +0.00698492 | criterion unmet
+tabpack-fourier-spline: california: +0.00632972 | otto: +0.00411722 | criterion unmet
+tabpack-context-gated: california: +0.0328058 | otto: +0.00631776 | criterion unmet
